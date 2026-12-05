@@ -3,7 +3,7 @@
 # License AGPL-3.0 or later (http://www.gnu.org/licenses/agpl.html).
 
 from odoo import Command, fields
-from odoo.tests.common import TransactionCase
+from odoo.tests.common import TransactionCase, new_test_user
 from odoo.tools import float_compare
 import random
 
@@ -169,3 +169,56 @@ class TestNewgenPaymentCard(TransactionCase):
         self.assertEqual(trans.invoice_id.move_type, 'in_refund')
         self.assertFalse(trans.currency_id.compare_amounts(trans.invoice_id.amount_total, 119.98))
         self.assertFalse(trans.currency_id.compare_amounts(trans.invoice_id.amount_untaxed, 100.0))
+
+
+class TestNewgenPaymentCardImportSpeeddict(TransactionCase):
+
+    def test_import_speeddict_partners_of_company(self):
+        company = self.env.ref('base.main_company')
+        other_company = self.env['res.company'].create({
+            'name': 'Other Mooncard Company',
+            'country_id': company.country_id.id,
+            })
+        other_partner = self.env['res.partner'].create({
+            'name': 'INTERMARCHE OTHER COMPANY',
+            'vat': 'FR40303265045',
+            'company_id': other_company.id,
+            })
+        shared_partner = self.env['res.partner'].create({
+            'name': 'SHARED SUPPLIER',
+            'vat': 'FR23334175221',
+            })
+        self.env['newgen.payment.card.transaction'].create({
+            'company_id': other_company.id,
+            'transaction_type': 'expense',
+            'date': '2026-01-01',
+            'vendor': 'Intermarche Other Label',
+            'partner_id': other_partner.id,
+            'state': 'done',
+            })
+        company.transfer_account_id = self.env['account.account'].create({
+            'code': '580TEST',
+            'name': 'Test Transfer',
+            'account_type': 'asset_current',
+            'reconcile': True,
+            })
+        user = new_test_user(
+            self.env,
+            login='mooncard_multi_company_accountant',
+            groups='account.group_account_invoice',
+            company_id=company.id,
+            company_ids=[Command.set([company.id, other_company.id])],
+            )
+        speeddict = company.with_user(user).with_context(
+            allowed_company_ids=[company.id, other_company.id]
+        )._prepare_import_speeddict()
+        self.assertNotIn(
+            other_partner.id, speeddict['partner_names'].values())
+        self.assertNotIn(
+            other_partner.id, speeddict['partner_vat'].values())
+        self.assertNotIn(
+            'INTERMARCHE OTHER LABEL', speeddict['partner_labels'])
+        self.assertEqual(
+            speeddict['partner_names']['SHARED SUPPLIER'], shared_partner.id)
+        self.assertEqual(
+            speeddict['partner_vat']['FR23334175221'], shared_partner.id)
