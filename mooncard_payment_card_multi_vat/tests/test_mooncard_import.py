@@ -3,7 +3,7 @@
 import base64
 
 from odoo.modules.module import get_resource_path
-from odoo.tests.common import TransactionCase
+from odoo.tests.common import TransactionCase, new_test_user
 
 
 class TestMooncardMultiVatImport(TransactionCase):
@@ -33,23 +33,31 @@ class TestMooncardMultiVatImport(TransactionCase):
                 "code": "62510020",
             }
         )
+        cls.accountant = new_test_user(
+            cls.env,
+            login="mooncard_accountant",
+            groups="account.group_account_invoice",
+        )
 
-    def test_import_multi_vat(self):
+    def _import_sample(self):
         old_transactions = self.env["newgen.payment.card.transaction"].search([])
         file_path = get_resource_path(
             "mooncard_payment_card_multi_vat", "tests/", "statement_sample.csv"
         )
         data = open(file_path, "rb").read()
         data = base64.b64encode(data)
-        wizard = self.env["mooncard.csv.import"].create(
-            {
-                "mooncard_file": data,
-            }
+        wizard = (
+            self.env["mooncard.csv.import"]
+            .with_user(self.accountant)
+            .create({"mooncard_file": data})
         )
         wizard.mooncard_import()
         transactions = self.env["newgen.payment.card.transaction"].search([])
-        new_transactions = transactions - old_transactions
-        self.assertEqual(len(new_transactions), 4)
+        return transactions - old_transactions
+
+    def test_import_multi_vat(self):
+        new_transactions = self._import_sample()
+        self.assertEqual(len(new_transactions), 6)
         transaction = new_transactions.filtered(
             lambda t: t.description == "Déplacement1"
         )
@@ -66,3 +74,29 @@ class TestMooncardMultiVatImport(TransactionCase):
         self.assertEqual(vat_10.vat_company_currency, -3.95)
         self.assertEqual(vat_10.subtotal_company_currency, -35.55)
         self.assertEqual(vat_10.vat_rate, 10.0)
+
+    def test_import_rate_column_without_vat_merged_into_exempt(self):
+        new_transactions = self._import_sample()
+        transaction = new_transactions.filtered(
+            lambda t: t.description == "Déplacement4"
+        )
+        vat_line = transaction.vat_line_ids
+        self.assertEqual(len(vat_line), 1)
+        self.assertEqual(vat_line.vat_rate, 0.0)
+        self.assertEqual(vat_line.vat_company_currency, 0.0)
+        self.assertEqual(vat_line.subtotal_company_currency, -25.0)
+        self.assertEqual(vat_line.total_company_currency, -25.0)
+        self.assertEqual(vat_line.expense_account_id.code, "62510030")
+
+    def test_import_rate_column_without_vat_and_no_exempt_column(self):
+        new_transactions = self._import_sample()
+        transaction = new_transactions.filtered(
+            lambda t: t.description == "Déplacement5"
+        )
+        vat_line = transaction.vat_line_ids
+        self.assertEqual(len(vat_line), 1)
+        self.assertEqual(vat_line.vat_rate, 0.0)
+        self.assertEqual(vat_line.vat_company_currency, 0.0)
+        self.assertEqual(vat_line.subtotal_company_currency, -30.0)
+        self.assertEqual(vat_line.total_company_currency, -30.0)
+        self.assertEqual(vat_line.expense_account_id.code, "62510020")
