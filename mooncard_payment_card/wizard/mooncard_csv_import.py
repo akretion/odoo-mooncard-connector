@@ -44,7 +44,6 @@ class MooncardCsvImport(models.TransientModel):
         return False
 
     def _prepare_transaction(self, line, speeddict, action='create'):
-        bdio = self.env['business.document.import']
         npco = self.env['newgen.payment.card']
         analytic_distribution = expense_account_id = card_id = partner_id = False
         vendor_vat = False
@@ -103,9 +102,10 @@ class MooncardCsvImport(models.TransientModel):
         # Accounts
         if transaction_type == 'expense':
             if line.get('charge_account'):
-                expense_account = bdio._match_account(
-                    {'code': line['charge_account']}, [],
-                    speed_dict=speeddict['accounts'])
+                expense_account = self._match_account(
+                    account_code=line['charge_account'],
+                    speed_dict=speeddict['accounts'],
+                )
                 expense_account_id = expense_account.id
 
             if card_id and expense_account_id:
@@ -262,7 +262,6 @@ class MooncardCsvImport(models.TransientModel):
 
     @api.model
     def _prepare_mileage(self, line, speeddict, action='create'):
-        bdio = self.env['business.document.import']
         # convert to float/int
         line['price_unit'] = float(line['Barème kilométrique'])
         line['km'] = int(line['Distance'])
@@ -272,9 +271,10 @@ class MooncardCsvImport(models.TransientModel):
                 line['Codes analytiques'].lower())
             analytic_distribution = {account_analytic_id: 100}
         if line.get('Compte de charge'):
-            account = bdio._match_account(
-                {'code': line['Compte de charge']}, [],
-                speed_dict=speeddict['accounts'])
+            account = self._match_account(
+                account_code=line['Compte de charge'],
+                speed_dict=speeddict['accounts'],
+            )
             account_id = account.id
         typedict = {
             'Aller Simple': 'oneway',
@@ -323,7 +323,7 @@ class MooncardCsvImport(models.TransientModel):
 
     @api.model
     def _prepare_mileage_speeddict(self, company):
-        bdio = self.env['business.document.import']
+        npct = self.env['newgen.payment.card.transaction']
         speeddict = {'partner': {}, 'analytic': {}, 'accounts': {}}
 
         partner_res = self.env['res.partner'].search_read(
@@ -337,7 +337,7 @@ class MooncardCsvImport(models.TransientModel):
         for analytic in analytic_res:
             analytic_code = analytic['code'].strip().lower()
             speeddict['analytic'][analytic_code] = analytic['id']
-        speeddict['accounts'] = bdio._prepare_account_speed_dict()
+        speeddict['accounts'] = npct._prepare_account_speed_dict(company)
         return speeddict
 
     def mooncard_import_mileage(self, fileobj):
@@ -480,3 +480,40 @@ class MooncardCsvImport(models.TransientModel):
             'views': False,
             })
         return action
+
+    # -------------------------------------------------
+    # Helper methods
+    # -------------------------------------------------
+    @api.model
+    def _match_account(self, account_code, speed_dict):
+        """Find account using : 1) exact match, 2) trailing zero, 3) approx. match"""
+        aao = self.env["account.account"]
+        npct = self.env['newgen.payment.card.transaction']
+        if account_code := (account_code or "").strip().upper():
+            # 1)
+            if account_code in speed_dict:
+                return aao.browse(speed_dict[account_code])
+
+            # 2) Match when 'account_code' is longer than Odoo's account
+            # codes because of trailing '0'
+            account_code_tmp = account_code
+            while account_code_tmp and account_code_tmp[-1] == "0":
+                account_code_tmp = account_code_tmp[:-1]
+                if account_code_tmp and account_code_tmp in speed_dict:
+                    return aao.browse(speed_dict[account_code_tmp])
+
+            # 3) Match when 'account_code' is shorter than Odoo's accounts
+            # -> submit logs in the console about this
+            for code, account_id in speed_dict.items():
+                if code.startswith(account_code):
+                    logger.warning(
+                        "Approximate match: account %s has been matched with account %s",
+                        account_code, code,
+                    )
+                    return aao.browse(account_id)
+        logger.warning(
+            "Odoo couldn't find any account corresponding to the "
+            "following information extracted from the business document:\n"
+            "Account code: %s",
+            account_code,
+        )

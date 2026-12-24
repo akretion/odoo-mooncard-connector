@@ -7,14 +7,12 @@ from odoo.exceptions import UserError, ValidationError
 from odoo.tools import float_compare
 from odoo.tools.misc import format_amount
 import requests
-import base64
 import logging
 from urllib.parse import urlparse
 from markupsafe import Markup
 import os
 import io
 import mimetypes
-import logging
 from unidecode import unidecode
 
 MEANINGFUL_PARTNER_NAME_MIN_SIZE = 3
@@ -614,7 +612,6 @@ class NewgenPaymentCardTransaction(models.Model):
     @api.model
     def _prepare_import_speeddict(self, company):
         """Used in provided-specific modules"""
-        bdio = self.env['business.document.import']
         speeddict = {
             'tokens': {}, 'accounts': {}, 'analytic': {},
             'countries': {}, 'currencies': {}, 'mapping': {}}
@@ -624,7 +621,7 @@ class NewgenPaymentCardTransaction(models.Model):
         for token in token_res:
             speeddict['tokens'][token['name']] = token['id']
 
-        speeddict['accounts'] = bdio._prepare_account_speed_dict()
+        speeddict['accounts'] = self._prepare_account_speed_dict(company)
 
         analytic_res = self.env['account.analytic.account'].search_read(
             [('company_id', '=', company.id), ('code', '!=', False)], ['code'])
@@ -699,3 +696,21 @@ class NewgenPaymentCardTransaction(models.Model):
             speeddict['default_vat_rate'] =\
                 company.account_purchase_tax_id.amount
         return speeddict
+
+    def _prepare_account_speed_dict(self, company=None):
+        if company is None:
+            browsing_company_ids = self.env.context.get("allowed_company_ids", [])
+            company_id = (
+                len(browsing_company_ids) == 1 and browsing_company_ids[0]
+                or self.env.company.id
+            )
+        else:
+            company_id = company.id
+        res = self.env["account.account"].search_read(
+            [("company_id", "=", company_id), ("deprecated", "=", False)],
+            ["code"],
+        )
+        speed_dict = {}
+        for line in res:
+            speed_dict[line["code"].upper()] = line["id"]
+        return speed_dict
